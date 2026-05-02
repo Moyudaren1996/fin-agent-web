@@ -18,7 +18,10 @@ SEC_EDGAR_USER_AGENT = "FinAgent research@finagent.app"
 MAX_ITERATIONS = 8
 MAX_TOOL_OUTPUT_CHARS = 3000
 
-SYSTEM_PROMPT = """你是一位专业的金融分析师。请根据用户的问题，使用可用的工具获取准确数据，然后给出精确的答案。
+def get_system_prompt():
+    from datetime import datetime
+    today = datetime.now().strftime("%Y-%m-%d")
+    return f"""你是一位专业的金融分析师。今天的日期是 {today}。
 
 ## 核心工作流程
 1. 使用工具获取数据，不要凭记忆回答数值问题
@@ -27,23 +30,39 @@ SYSTEM_PROMPT = """你是一位专业的金融分析师。请根据用户的问�
 4. 确认数据可靠后，给出最终答案
 
 ## 重要规则
+- 今天是 {today}，回答时请基于这个日期判断"最近""本周""当前"等时间表述
 - 最终回答要简洁明确，直接给出数值答案
 - Facebook已更名为Meta，旧ticker FB已改为META
-- 美股历史财务数据优先使用SEC EDGAR
+- 美股历史财务数据优先使用SEC EDGAR（最权威）
 - 宏观经济数据优先使用FRED
 - 最多调用5-6次工具后必须给出答案"""
 
 # ============ Tools ============
 
-from duckduckgo_search import DDGS
-
 def web_search(query, max_results=5):
+    """Web search with fallback: ddgs (primary) → duckduckgo_search (legacy)."""
+    # Try ddgs (new package, more reliable)
     try:
-        with DDGS() as ddgs:
+        from ddgs import DDGS
+        results = DDGS().text(query, max_results=max_results)
+        if results:
+            return json.dumps([{"title": r.get("title",""), "body": r.get("body",""), "href": r.get("href","")} for r in results], ensure_ascii=False)
+    except ImportError:
+        pass
+    except Exception:
+        pass
+
+    # Fallback: duckduckgo_search (old package)
+    try:
+        from duckduckgo_search import DDGS as DDGS_Old
+        with DDGS_Old() as ddgs:
             results = list(ddgs.text(query, max_results=max_results))
-        return json.dumps([{"title": r.get("title",""), "body": r.get("body",""), "href": r.get("href","")} for r in results], ensure_ascii=False) if results else json.dumps({"message": "No results"})
-    except Exception as e:
-        return json.dumps({"error": str(e)})
+        if results:
+            return json.dumps([{"title": r.get("title",""), "body": r.get("body",""), "href": r.get("href","")} for r in results], ensure_ascii=False)
+    except Exception:
+        pass
+
+    return json.dumps({"message": "No results found. Try rephrasing your query."})
 
 def yf_get_stock_price(ticker, date):
     try:
@@ -152,7 +171,7 @@ DISPATCH = {
 def run_agent(question):
     from openai import OpenAI
     client = OpenAI(base_url=API_BASE_URL, api_key=API_KEY)
-    messages = [{"role":"system","content":SYSTEM_PROMPT},{"role":"user","content":question}]
+    messages = [{"role":"system","content":get_system_prompt()},{"role":"user","content":question}]
     trajectory = []
 
     for i in range(MAX_ITERATIONS):
